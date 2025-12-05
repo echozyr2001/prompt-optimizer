@@ -1,6 +1,6 @@
-# Prompt Optimizer using DSPy GEPA
+# Generic Prompt Optimizer (DSPy)
 
-This project uses DSPy's GEPA (Generative Prompt Augmentation) algorithm to optimize the command generation prompt in `prompt.txt`.
+Optimize any text-to-text prompt (not just terminal commands) with DSPy's teleprompters (GEPA/MIPRO/Bootstrap). Bring your own prompt and eval pairs and let the script tune for accuracy.
 
 ## Setup
 
@@ -17,31 +17,19 @@ uv sync
 uv pip install -e .
 ```
 
-2. Set your API key:
+2. Set API keys and models (pick your providers):
 
-**For OpenAI (GPT-5):**
 ```bash
-export OPENAI_API_KEY='your-api-key-here'
+# Main model (used for inference/optimization)
+export MAIN_MODEL="anthropic/claude-3.5-haiku"   # default; any dspy-supported model
+export ANTHROPIC_API_KEY=...                    # or OPENAI_API_KEY if using openai/*
 
-# Optional: Set custom base URL (for custom endpoints)
-export OPENAI_BASE_URL='https://api.openai.com/v1'  # or your custom endpoint
+# Feedback/reflection model (used by GEPA; optional but recommended)
+export FEEDBACK_MODEL="openai/gpt-4.1-mini"     # default; set matching API key
+export OPENAI_API_KEY=...                       # or ANTHROPIC_API_KEY if using anthropic/*
 
-# Optional: Set model name (default: openai/gpt-5)
-export OPENAI_MODEL='openai/gpt-5'
-
-# Optional: Set reflection model (default: openai/gpt-5)
-export OPENAI_REFLECTION_MODEL='openai/gpt-5'
-```
-
-**For Anthropic (Claude):**
-```bash
-export ANTHROPIC_API_KEY='your-api-key-here'
-
-# Optional: Set model name (default: anthropic/claude-3.5-haiku)
-export ANTHROPIC_MODEL='anthropic/claude-3.5-haiku'
-
-# Optional: Set reflection model (default: anthropic/claude-3.7-sonnet)
-export ANTHROPIC_REFLECTION_MODEL='anthropic/claude-3.7-sonnet'
+# Optional OpenAI-compatible base URL (for custom endpoints)
+export OPENAI_BASE_URL="https://api.openai.com/v1"
 ```
 
 Or create a `.env` file:
@@ -62,62 +50,38 @@ echo "ANTHROPIC_API_KEY=your-api-key-here" > .env
 
 ## Usage
 
-### 1. Optimize the Prompt
+1) Author your prompt and tests
 
-Run the optimization script to optimize the prompt using GEPA:
+- `prompt.txt`: the seed prompt you want to optimize.
+- `tests.json`: eval pairs shaped like `[{ "input": "...", "output": "..." }, ...]`.
+- Optional: change field names via `INPUT_KEY`/`OUTPUT_KEY` env vars (defaults: `input`/`output`).
+- Optional: choose metric via `METRIC` env (`exact` | `command`). `command` keeps the command-aware matcher.
+
+2) Run optimization
 
 ```bash
 uv run python optimize.py
 ```
 
-This will:
-- Load the original prompt from `prompt.txt`
-- Load test cases from `tests.json`
-- Use GEPA to optimize the prompt
-- Save the optimized program to `optimized_program.json`
-- Show accuracy on the development set
+- Uses GEPA when available (with feedback model), falls back to MIPRO then BootstrapFewShot.
+- Splits tests 80/20 for train/dev.
+- Saves the optimized prompt to `prompt-opt.txt` and a diff to `prompt_comparison.txt`.
 
 ### 2. Outputs
 
 - Optimized prompt is saved to `prompt-opt.txt`
 - Comparison file (original vs optimized) saved to `prompt_comparison.txt`
 
-## Test Cases
-
-The project includes an expanded test set in `tests.json` covering:
-- Basic commands (echo, ls, pwd, ps, df)
-- File operations (find, grep, cat, wc, mkdir, rm, cp, mv)
-- System commands (lsof for port checking)
-- Quoting and pattern matching (single/double quotes, filenames with spaces/special chars)
-- Environment variables and command substitution
-
-You can add more test cases by editing `tests.json`.
-
 ## Files
 
-- `prompt.txt`: Original prompt to be optimized
-- `prompt-opt.txt`: Optimized prompt saved after running `optimize.py`
-- `prompt_comparison.txt`: Original vs optimized prompt comparison
-- `tests.json`: Test dataset (input/output pairs)
-- `optimize.py`: Main optimization script using DSPy GEPA
+- `prompt.txt`: seed prompt to optimize
+- `prompt-opt.txt`: optimized prompt saved after running `optimize.py`
+- `prompt_comparison.txt`: side-by-side comparison
+- `tests.json`: test dataset (default keys `input`/`output`)
+- `optimize.py`: optimization driver (GEPA/MIPRO/Bootstrap)
 
-## How GEPA Works
+## Notes
 
-GEPA (Generative Prompt Augmentation) is a DSPy optimization algorithm that:
-1. Uses the training set to generate examples
-2. Selects the best examples to include in the prompt
-3. Iteratively improves the prompt based on validation performance
-4. Uses a reflection mechanism with a more powerful model to learn from mistakes
-
-The optimized prompt will have better few-shot examples selected automatically from your training data.
-
-## Extended Test Cases
-
-The project includes 20 test cases (extended from your 5 original tests):
-- Basic commands (echo, ls, pwd, ps, df)
-- File operations (find, grep, cat, wc, mkdir, rm, cp, mv)
-- System commands (lsof for port checking)
-- Quoting and pattern matching
-- Environment variables
-
-You can add more test cases by editing `tests.json`.
+- GEPA benefits from a stronger `FEEDBACK_MODEL`; if missing, it will still attempt and fall back gracefully.
+- For command-generation tasks, set `METRIC=command` to keep the quote-aware exactness check; otherwise `exact` does strict string match.
+- If you use custom OpenAI-compatible endpoints, set `OPENAI_BASE_URL` (also propagates to LiteLLM env var for compatibility).
