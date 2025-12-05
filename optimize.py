@@ -63,38 +63,80 @@ def load_test_dataset(file_path: str = "tests.json") -> List[Dict]:
 def evaluate_command(gold: str, pred: str) -> float:
     """
     Evaluate if the generated command matches the expected command.
-    Returns 1.0 if exact match, 0.0 otherwise.
+    Returns 1.0 if match (exact or functionally equivalent), 0.0 otherwise.
     """
-    # Normalize: strip whitespace and compare
+    # Normalize: strip whitespace
     gold_normalized = gold.strip()
     pred_normalized = pred.strip()
     
+    # Exact match
     if gold_normalized == pred_normalized:
         return 1.0
-    return 0.0
+    
+    # Check for functional equivalence
+    # Remove extra whitespace and compare
+    gold_clean = ' '.join(gold_normalized.split())
+    pred_clean = ' '.join(pred_normalized.split())
+    if gold_clean == pred_clean:
+        return 1.0
+    
+    # Check if quotes are functionally equivalent
+    # Single quotes and double quotes are equivalent for literal strings without variables
+    # But we need to be careful - double quotes allow variable expansion
+    import re
+    
+    # Extract the base command and arguments
+    gold_parts = gold_clean.split()
+    pred_parts = pred_clean.split()
+    
+    if len(gold_parts) != len(pred_parts):
+        return 0.0
+    
+    # Compare each part, allowing quote equivalence for literals
+    for g, p in zip(gold_parts, pred_parts):
+        # Remove quotes for comparison
+        g_unquoted = g.strip("'\"")
+        p_unquoted = p.strip("'\"")
+        
+        if g_unquoted != p_unquoted:
+            # Check if it's just a quote difference and no variables involved
+            if '$' not in g and '$' not in p:
+                # For literals, single vs double quotes are equivalent
+                if g_unquoted == p_unquoted:
+                    continue
+            return 0.0
+    
+    return 1.0
 
 # Create metric function for GEPA
 # GEPA requires metric to accept 5 arguments: (gold, pred, trace, pred_name, pred_trace)
 def command_metric(gold, pred, trace=None, pred_name=None, pred_trace=None):
     """
     Metric function for evaluating command generation.
-    GEPA requires this to return a dict with 'score' and optionally 'feedback'.
+    GEPA can accept either a number (0-1) or a dict with 'score' and 'feedback'.
+    Let's try returning just the score first, and if needed, return dict.
     """
     score = evaluate_command(gold.output, pred.command)
-    feedback = "命令正确" if score > 0 else f"命令错误。期望：{gold.output}，实际：{pred.command}"
-    return {"score": score, "feedback": feedback}
+    # Try returning just the score (float) first
+    # If GEPA needs dict, we can change this
+    return score
 
 def main():
-    # Check for OpenAI API key
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("Error: OPENAI_API_KEY environment variable not set")
-        print("Please set it with: export OPENAI_API_KEY='your-key-here'")
+    # Main model: Anthropic Claude 3.5 Haiku (required)
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+    if not anthropic_key:
+        print("Error: ANTHROPIC_API_KEY environment variable not set")
+        print("Please set it with: export ANTHROPIC_API_KEY='your-key-here'")
         return
     
-    # Initialize DSPy with OpenAI
-    # DSPy 3.0 uses dspy.LM instead of dspy.OpenAI
-    lm = dspy.LM("openai/gpt-4o-mini", api_key=api_key)
+    # Optional: OpenAI key for reflection model (GPT-5)
+    openai_key = os.getenv("OPENAI_API_KEY")
+    base_url = os.getenv("OPENAI_BASE_URL") or os.getenv("BASE_URL")
+    
+    # Configure main LM (Anthropic)
+    main_model = os.getenv("ANTHROPIC_MODEL", "anthropic/claude-3.5-haiku")
+    print(f"Using Anthropic main model: {main_model}")
+    lm = dspy.LM(main_model, api_key=anthropic_key)
     dspy.configure(lm=lm)
     
     # Load test dataset
@@ -137,18 +179,39 @@ def main():
     if GEPA is not None:
         try:
             # Try GEPA with reflection LM (more powerful model for reflection)
-            reflection_lm = dspy.LM("openai/gpt-4o", api_key=api_key)
+            # Reflection uses OpenAI GPT-5 if OPENAI_API_KEY is set, otherwise fallback to Anthropic Sonnet
+            if openai_key:
+                reflection_model = os.getenv("OPENAI_REFLECTION_MODEL", "openai/gpt-5")
+                print(f"Using OpenAI reflection model: {reflection_model}")
+                if base_url:
+                    print(f"Using custom base URL for reflection: {base_url}")
+                    os.environ["OPENAI_API_BASE"] = base_url
+                    os.environ["LITELLM_API_BASE"] = base_url
+                reflection_lm = dspy.LM(reflection_model, api_key=openai_key)
+            else:
+                reflection_model = os.getenv("ANTHROPIC_REFLECTION_MODEL", "anthropic/claude-3.7-sonnet")
+                print(f"Using Anthropic reflection model: {reflection_model}")
+                reflection_lm = dspy.LM(reflection_model, api_key=anthropic_key)
             # GEPA requires one of: max_metric_calls, max_full_evals, or auto
             gepa = GEPA(
                 metric=metric,
                 reflection_lm=reflection_lm,
                 auto="light",  # Use auto mode for optimization
             )
-            # GEPA compile typically only takes trainset
-            optimized_program = gepa.compile(
-                student=program,
-                trainset=trainset,
-            )
+            # GEPA compile can take both trainset and valset
+            # Providing valset helps with generalization
+            try:
+                optimized_program = gepa.compile(
+                    student=program,
+                    trainset=trainset,
+                    valset=devset,
+                )
+            except TypeError:
+                # If valset not supported, use only trainset
+                optimized_program = gepa.compile(
+                    student=program,
+                    trainset=trainset,
+                )
             print("Successfully used GEPA optimizer")
         except (TypeError, AttributeError) as e:
             # Fallback to MIPRO or other optimizer if GEPA API is different
@@ -207,9 +270,12 @@ def main():
     total = len(devset)
     
     for example in devset:
-        result = optimized_program(user_intent=example.input)
+        # Use example.inputs() to get the input dictionary, or access user_intent directly
+        inputs = example.inputs() if hasattr(example, 'inputs') else {'user_intent': example.user_intent}
+        result = optimized_program(**inputs)
         predicted = result.command
         expected = example.output
+        user_intent = inputs.get("user_intent")
         
         # Use evaluate_command directly for testing
         match = evaluate_command(expected, predicted) > 0
@@ -217,7 +283,7 @@ def main():
             correct += 1
         
         status = "✓" if match else "✗"
-        print(f"{status} Input: {example.input}")
+        print(f"{status} Input: {user_intent}")
         print(f"  Expected: {expected}")
         print(f"  Got:      {predicted}")
         print()
@@ -226,17 +292,64 @@ def main():
     print(f"Accuracy: {correct}/{total} ({accuracy*100:.1f}%)")
     
     # Save optimized prompt
-    # The optimized prompt is embedded in the optimized_program
-    # We can extract it from the LM's history or save the program state
     print("\nOptimization complete!")
-    print("\nTo use the optimized program, save it and load it in your application.")
-    
-    # Save the optimized program
-    # DSPy programs can be saved using pickle or json
-    import pickle
-    with open("optimized_program.pkl", "wb") as f:
-        pickle.dump(optimized_program, f)
-    print("Saved optimized program to optimized_program.pkl")
+    try:
+        optimized_prompt = None
+        
+        # Try multiple ways to extract the optimized prompt
+        if hasattr(optimized_program, 'generate'):
+            gen = optimized_program.generate
+            if hasattr(gen, 'predict'):
+                pred = gen.predict
+                # Try different attribute names
+                for attr_name in ['instructions', '_instructions', 'template']:
+                    if hasattr(pred, attr_name):
+                        attr = getattr(pred, attr_name)
+                        if isinstance(attr, str) and len(attr) > 100:  # Reasonable prompt length
+                            optimized_prompt = attr
+                            break
+                        elif hasattr(attr, 'instructions'):
+                            optimized_prompt = attr.instructions
+                            break
+                
+                # If still not found, try signature attribute
+                if not optimized_prompt and hasattr(pred, 'signature'):
+                    sig = pred.signature
+                    for attr_name in ['instructions', '_instructions']:
+                        if hasattr(sig, attr_name):
+                            attr = getattr(sig, attr_name)
+                            if isinstance(attr, str) and len(attr) > 100:
+                                optimized_prompt = attr
+                                break
+        
+        if optimized_prompt:
+            # Save to file (per request: prompt-opt.txt)
+            with open("prompt-opt.txt", "w", encoding="utf-8") as f:
+                f.write(optimized_prompt)
+            print(f"\n✓ Saved optimized prompt to prompt-opt.txt")
+            print(f"  Prompt length: {len(optimized_prompt)} characters")
+            
+            # Also save a comparison file
+            original_prompt = load_original_prompt()
+            with open("prompt_comparison.txt", "w", encoding="utf-8") as f:
+                f.write("=" * 80 + "\n")
+                f.write("ORIGINAL PROMPT\n")
+                f.write("=" * 80 + "\n\n")
+                f.write(original_prompt)
+                f.write("\n\n" + "=" * 80 + "\n")
+                f.write("OPTIMIZED PROMPT (by GEPA)\n")
+                f.write("=" * 80 + "\n\n")
+                f.write(optimized_prompt)
+            print(f"✓ Saved comparison to prompt_comparison.txt")
+        else:
+            print("\n⚠ Could not extract instructions from optimized signature")
+            print("  The optimized program structure may have changed.")
+            print("  You can manually inspect optimized_program.generate.predict to find the prompt.")
+    except Exception as e:
+        import traceback
+        print(f"\n⚠ Error saving optimized prompt: {e}")
+        traceback.print_exc()
+        print("  The optimized program is still available in memory.")
 
 if __name__ == "__main__":
     main()

@@ -1,0 +1,186 @@
+[
+  {
+    "input": "Say \"Hello, World!\" in the terminal",
+    "output": "echo 'Hello, World!'"
+  },
+  {
+    "input": "List all files with details",
+    "output": "ls -l"
+  },
+  {
+    "input": "Show disk usage",
+    "output": "df -h"
+  },
+  {
+    "input": "Search for text \"error\" in files",
+    "output": "grep -r 'error' ."
+  },
+  {
+    "input": "Find all TypeScript files in the current directory",
+    "output": "find . -name '*.ts'"
+  },
+  {
+    "input": "Show current directory",
+    "output": "pwd"
+  },
+  {
+    "input": "Show running processes",
+    "output": "ps aux"
+  },
+  {
+    "input": "Check which process is using port 8080",
+    "output": "lsof -i :8080"
+  },
+  {
+    "input": "Find all Python files in current directory",
+    "output": "find . -name '*.py'"
+  },
+  {
+    "input": "Show file content of README.md",
+    "output": "cat README.md"
+  },
+  {
+    "input": "Count lines in file config.json",
+    "output": "wc -l config.json"
+  },
+  {
+    "input": "Create a new directory called 'test'",
+    "output": "mkdir 'test'"
+  },
+  {
+    "input": "Remove file named 'temp.txt'",
+    "output": "rm -i 'temp.txt'"
+  },
+  {
+    "input": "Copy file source.txt to destination.txt",
+    "output": "cp 'source.txt' 'destination.txt'"
+  },
+  {
+    "input": "Move file old.txt to new.txt",
+    "output": "mv 'old.txt' 'new.txt'"
+  },
+  {
+    "input": "Search for text 'TODO' in all JavaScript files",
+    "output": "grep -r 'TODO' . --include='*.js'"
+  },
+  {
+    "input": "Show environment variable HOME",
+    "output": "echo \"$HOME\""
+  },
+  {
+    "input": "List files sorted by modification time",
+    "output": "ls -lt"
+  },
+  {
+    "input": "Find files larger than 100MB",
+    "output": "find . -size +100M"
+  },
+  {
+    "input": "Show last 20 lines of log.txt",
+    "output": "tail -n 20 log.txt"
+  },
+  {
+    "input": "Show environment variable USER",
+    "output": "echo \"$USER\""
+  },
+  {
+    "input": "Show environment variable PATH",
+    "output": "echo \"$PATH\""
+  },
+  {
+    "input": "Show current date",
+    "output": "date"
+  },
+  {
+    "input": "Show current date in a message",
+    "output": "echo \"Today is $(date)\""
+  },
+  {
+    "input": "Find files with spaces in name",
+    "output": "find . -name '* *'"
+  },
+  {
+    "input": "Search for text containing single quote",
+    "output": "grep -r \"don't\" ."
+  },
+  {
+    "input": "Echo text with single quote",
+    "output": "echo \"It's working\""
+  },
+  {
+    "input": "Show file named 'my file.txt'",
+    "output": "cat 'my file.txt'"
+  },
+  {
+    "input": "Copy file 'source file.txt' to 'dest file.txt'",
+    "output": "cp 'source file.txt' 'dest file.txt'"
+  },
+  {
+    "input": "Search for pattern 'test*' in files",
+    "output": "grep -r 'test*' ."
+  },
+  {
+    "input": "Show environment variable HOME with message",
+    "output": "echo \"Home directory: $HOME\""
+  },
+  {
+    "input": "Find all files matching pattern '*.log'",
+    "output": "find . -name '*.log'"
+  },
+  {
+    "input": "Remove file with special characters 'file@name.txt'",
+    "output": "rm -i 'file@name.txt'"
+  },
+  {
+    "input": "Show current working directory path",
+    "output": "echo \"$(pwd)\""
+  },
+  {
+    "input": "Search for text 'error' in Python files only",
+    "output": "grep -r 'error' . --include='*.py'"
+  },
+  {
+    "input": "Create directory with name containing spaces 'my dir'",
+    "output": "mkdir 'my dir'"
+  },
+  {
+    "input": "Show file content of 'config file.json'",
+    "output": "cat 'config file.json'"
+  },
+  {
+    "input": "Find files larger than 50MB",
+    "output": "find . -size +50M"
+  },
+  {
+    "input": "Count lines in file 'data file.csv'",
+    "output": "wc -l 'data file.csv'"
+  },
+  {
+    "input": "Show environment variables HOME and USER together",
+    "output": "echo \"Home: $HOME, User: $USER\""
+  },
+  {
+    "input": "Search for text 'TODO' in all files",
+    "output": "grep -r 'TODO' ."
+  },
+  {
+    "input": "Move file 'old name.txt' to 'new name.txt'",
+    "output": "mv 'old name.txt' 'new name.txt'"
+  },
+  {
+    "input": "Show first 10 lines of 'log file.txt'",
+    "output": "head -n 10 'log file.txt'"
+  },
+  {
+    "input": "Find all files with extension '.txt' in subdirectories",
+    "output": "find . -name '*.txt'"
+  },
+  {
+    "input": "Echo message with variable: Hello $USER",
+    "output": "echo \"Hello $USER\""
+  },
+  {
+    "input": "Show file 'file with spaces and (parens).txt'",
+    "output": "cat 'file with spaces and (parens).txt'"
+  }
+]

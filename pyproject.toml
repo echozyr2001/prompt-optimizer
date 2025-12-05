@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "dspy-ai>=2.5.0",
     "openai>=1.0.0",
+    "anthropic>=0.40.0",
     "httpx[socks]>=0.28.0",
 ]
 
@@ -16,9 +17,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 only-include = [
     "optimize.py",
-    "test_optimized.py",
-    "test_suite.py",
-    "example_usage.py",
     "prompt.txt",
     "tests.json",
 ]
