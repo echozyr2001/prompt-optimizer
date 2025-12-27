@@ -11,6 +11,7 @@ Workflow:
 
 import json
 import os
+import re
 from typing import Dict, List, Optional
 
 import dspy
@@ -32,16 +33,23 @@ except ImportError:
             print("Warning: GEPA not found, will use fallback optimizer")
             GEPA = None
 
-DEFAULT_INPUT_KEY = os.getenv("INPUT_KEY", "input")
-DEFAULT_OUTPUT_KEY = os.getenv("OUTPUT_KEY", "output")
+# Fixed field names: input and output (no configuration needed)
+INPUT_KEY = "input"
+OUTPUT_KEY = "output"
 DEFAULT_MAIN_MODEL = os.getenv("MAIN_MODEL") or os.getenv("ANTHROPIC_MODEL", "anthropic/claude-3.5-haiku")
 DEFAULT_FEEDBACK_MODEL = (
     os.getenv("FEEDBACK_MODEL")
     or os.getenv("OPENAI_REFLECTION_MODEL")
     or os.getenv("ANTHROPIC_REFLECTION_MODEL")
-    or "openai/gpt-4.1-mini"
+    or "openai/gpt-4o-mini"
 )
-DEFAULT_METRIC = os.getenv("METRIC", "exact")  # choices: exact, command
+# Fixed field names: input and output (no configuration needed)
+INPUT_KEY = "input"
+OUTPUT_KEY = "output"
+
+DEFAULT_METRIC = os.getenv("METRIC", "exact")  # choices: exact, command, json
+# For JSON metric: JSON_EXTRACT_KEY specifies which field to extract for comparison (e.g., "skill")
+DEFAULT_JSON_EXTRACT_KEY = os.getenv("JSON_EXTRACT_KEY", "")
 
 def load_prompt(path: str = "prompt.txt") -> str:
     """Load the seed prompt users want to optimize."""
@@ -49,44 +57,40 @@ def load_prompt(path: str = "prompt.txt") -> str:
         return f.read().strip()
 
 
-def load_test_dataset(
-    file_path: str = "tests.json", input_key: str = DEFAULT_INPUT_KEY, output_key: str = DEFAULT_OUTPUT_KEY
-) -> List[Dict]:
-    """Load eval cases."""
+def load_test_dataset(file_path: str = "tests.json") -> List[Dict]:
+    """Load eval cases. Requires 'input' and 'output' fields."""
     with open(file_path, "r", encoding="utf-8") as f:
         raw = json.load(f)
-    missing = [i for i, ex in enumerate(raw) if input_key not in ex or output_key not in ex]
+    missing = [i for i, ex in enumerate(raw) if INPUT_KEY not in ex or OUTPUT_KEY not in ex]
     if missing:
-        raise ValueError(f"Missing required keys '{input_key}'/'{output_key}' in rows: {missing}")
+        raise ValueError(f"Missing required keys '{INPUT_KEY}'/'{OUTPUT_KEY}' in rows: {missing}")
     return raw
 
 
-def build_signature(prompt_text: str, input_key: str, output_key: str):
+def build_signature(prompt_text: str):
     """
-    Build a dynamic DSPy signature wired to the user prompt.
+    Build a DSPy signature wired to the user prompt.
     DSPy will treat the prompt as instructions for the ChainOfThought.
+    Uses fixed field names: 'input' and 'output'.
     """
 
     class GenericSignature(dspy.Signature):
         __doc__ = prompt_text
-        locals()[input_key]: str = dspy.InputField(desc=f"User provided {input_key}")
-        locals()[output_key]: str = dspy.OutputField(desc=f"Target {output_key}")
+        input: str = dspy.InputField(desc="User provided input")
+        output: str = dspy.OutputField(desc="Target output")
 
     return GenericSignature
 
 
 class GenericModule(dspy.Module):
-    """Wrap ChainOfThought with dynamic input/output keys."""
+    """Wrap ChainOfThought with fixed input/output field names."""
 
-    def __init__(self, signature, input_key: str):
+    def __init__(self, signature):
         super().__init__()
-        self.input_key = input_key
         self.generate = dspy.ChainOfThought(signature)
 
-    def forward(self, **kwargs):
-        if self.input_key not in kwargs:
-            raise ValueError(f"Expected input key '{self.input_key}'")
-        return self.generate(**{self.input_key: kwargs[self.input_key]})
+    def forward(self, input: str):
+        return self.generate(input=input)
 
 def evaluate_command(gold: str, pred: str) -> float:
     """
@@ -118,18 +122,78 @@ def evaluate_command(gold: str, pred: str) -> float:
     return 1.0
 
 
+def extract_json_from_text(text: str) -> Optional[Dict]:
+    """
+    Extract JSON object from text, handling code fences and extra text.
+    """
+    # Remove code fences if present
+    cleaned = text.strip()
+    cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\s*```\s*$', '', cleaned)
+    cleaned = cleaned.strip()
+
+    # Find JSON object boundaries
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+
+    if start == -1 or end == -1 or end <= start:
+        return None
+
+    json_str = cleaned[start:end + 1]
+
+    # Try to parse JSON
+    try:
+        return json.loads(json_str)
+    except json.JSONDecodeError:
+        return None
+
+
+def evaluate_json(gold: str, pred: str, extract_key: str = "") -> float:
+    """
+    Evaluate JSON output format.
+    If extract_key is specified, compares only that field from the JSON.
+    Otherwise, does exact JSON comparison.
+    """
+    # Parse gold JSON
+    gold_parsed = json.loads(gold) if isinstance(gold, str) else gold
+    
+    # Parse predicted JSON (may be embedded in text)
+    if isinstance(pred, str):
+        pred_parsed = extract_json_from_text(pred)
+        if pred_parsed is None:
+            # Try parsing as direct JSON
+            try:
+                pred_parsed = json.loads(pred)
+            except json.JSONDecodeError:
+                return 0.0
+    else:
+        pred_parsed = pred
+    
+    # If extract_key is specified, compare only that field
+    if extract_key:
+        gold_value = gold_parsed.get(extract_key, "")
+        pred_value = pred_parsed.get(extract_key, "")
+        # Convert to string for comparison (handles both string and other types)
+        return float(str(gold_value).strip().lower() == str(pred_value).strip().lower())
+    
+    # Otherwise, do exact JSON comparison (normalized)
+    return float(json.dumps(gold_parsed, sort_keys=True) == json.dumps(pred_parsed, sort_keys=True))
+
+
 def evaluate_exact(gold: str, pred: str) -> float:
     return float(gold.strip() == pred.strip())
 
 
-def make_metric(output_key: str, metric_type: str = DEFAULT_METRIC):
-    """Build GEPA-compatible metric callable."""
+def make_metric(metric_type: str = DEFAULT_METRIC, json_extract_key: str = DEFAULT_JSON_EXTRACT_KEY):
+    """Build GEPA-compatible metric callable. Uses fixed 'output' field name."""
 
     def metric(gold, pred, trace=None, pred_name=None, pred_trace=None):
-        gold_text = getattr(gold, output_key)
-        pred_text = getattr(pred, output_key)
+        gold_text = getattr(gold, OUTPUT_KEY)
+        pred_text = getattr(pred, OUTPUT_KEY)
         if metric_type == "command":
             return evaluate_command(gold_text, pred_text)
+        elif metric_type == "json":
+            return evaluate_json(gold_text, pred_text, json_extract_key)
         return evaluate_exact(gold_text, pred_text)
 
     return metric
@@ -145,52 +209,101 @@ def resolve_api_key(model: str) -> Optional[str]:
     return os.getenv("OPENAI_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
 
 
-def configure_openai_base_url():
-    base_url = os.getenv("OPENAI_BASE_URL") or os.getenv("BASE_URL")
-    if base_url:
-        os.environ["OPENAI_API_BASE"] = base_url
-        os.environ["LITELLM_API_BASE"] = base_url
-        print(f"Using custom OpenAI base URL: {base_url}")
+def configure_api_base_urls():
+    """Configure base URLs for OpenAI and Anthropic APIs."""
+    # OpenAI base URL (default: https://api.openai.com/v1)
+    openai_base_url = os.getenv("OPENAI_BASE_URL") or os.getenv("BASE_URL")
+    if openai_base_url:
+        # Ensure OpenAI base URL has /v1 suffix if not present
+        if not openai_base_url.endswith("/v1") and not openai_base_url.endswith("/v1/"):
+            if openai_base_url.endswith("/"):
+                openai_base_url = openai_base_url.rstrip("/") + "/v1"
+            else:
+                openai_base_url = openai_base_url + "/v1"
+        os.environ["OPENAI_API_BASE"] = openai_base_url
+        os.environ["LITELLM_API_BASE"] = openai_base_url
+        print(f"Using custom OpenAI base URL: {openai_base_url}")
+    
+    # Anthropic base URL (default: https://api.anthropic.com)
+    # Note: Anthropic API doesn't use /v1 suffix
+    anthropic_base_url = os.getenv("ANTHROPIC_BASE_URL")
+    if anthropic_base_url:
+        # Remove /v1 suffix if present (Anthropic doesn't use it)
+        if anthropic_base_url.endswith("/v1") or anthropic_base_url.endswith("/v1/"):
+            anthropic_base_url = anthropic_base_url.rstrip("/v1").rstrip("/")
+        os.environ["ANTHROPIC_API_BASE"] = anthropic_base_url
+        # Also set for LiteLLM if it's the same as OpenAI base URL
+        if not openai_base_url:
+            os.environ["LITELLM_API_BASE"] = anthropic_base_url
+        print(f"Using custom Anthropic base URL: {anthropic_base_url}")
 
 def main():
-    configure_openai_base_url()
+    configure_api_base_urls()
 
-    # Main LM
-    main_model = DEFAULT_MAIN_MODEL
+    # Main LM - re-read from environment to get user's override
+    # Note: Some DSPy setups require double prefix (e.g., 'anthropic/anthropic/claude-3.5-haiku')
+    # because DSPy automatically strips one prefix, so we preserve the user's exact format
+    main_model = os.getenv("MAIN_MODEL") or os.getenv("ANTHROPIC_MODEL") or DEFAULT_MAIN_MODEL
     main_key = resolve_api_key(main_model)
     if not main_key:
         print(f"Error: API key missing for main model '{main_model}'")
+        print("Please set ANTHROPIC_API_KEY or OPENAI_API_KEY environment variable")
         return
     print(f"Using main model: {main_model}")
     dspy.configure(lm=dspy.LM(main_model, api_key=main_key))
 
-    # Feedback / reflection LM (optional but recommended for GEPA)
-    feedback_model = DEFAULT_FEEDBACK_MODEL
+    # Feedback / reflection LM (required for GEPA)
+    # Note: Some DSPy setups require double prefix format - preserve user's exact format
+    feedback_model = (
+        os.getenv("FEEDBACK_MODEL")
+        or os.getenv("OPENAI_REFLECTION_MODEL")
+        or os.getenv("ANTHROPIC_REFLECTION_MODEL")
+        or DEFAULT_FEEDBACK_MODEL
+    )
+    print(f"\nFeedback model from env: {os.getenv('FEEDBACK_MODEL')}")
+    print(f"Feedback model resolved: {feedback_model}")
     feedback_key = resolve_api_key(feedback_model)
-    reflection_lm = None
-    if feedback_key:
-        print(f"Using feedback model: {feedback_model}")
-        reflection_lm = dspy.LM(feedback_model, api_key=feedback_key)
-    else:
-        print(f"Warning: feedback model '{feedback_model}' missing API key, GEPA will still try without.")
+    print(f"Feedback API key found: {bool(feedback_key)}")
+    
+    if not feedback_key:
+        print(f"\n❌ ERROR: Feedback model '{feedback_model}' missing API key!")
+        if feedback_model.startswith("openai/"):
+            print("   Please set OPENAI_API_KEY environment variable")
+            print(f"   Example: export OPENAI_API_KEY='your-key-here'")
+        elif feedback_model.startswith("anthropic/"):
+            print("   Please set ANTHROPIC_API_KEY environment variable")
+            print(f"   Example: export ANTHROPIC_API_KEY='your-key-here'")
+        else:
+            print("   Please set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable")
+        print("\n   GEPA requires a reflection model to work properly.")
+        print("   Please set the appropriate API key and try again.")
+        return
+    
+    print(f"✓ Using feedback model: {feedback_model}")
+    reflection_lm = dspy.LM(feedback_model, api_key=feedback_key)
 
     # Load data
     print("Loading test dataset...")
-    test_data = load_test_dataset(input_key=DEFAULT_INPUT_KEY, output_key=DEFAULT_OUTPUT_KEY)
+    test_data = load_test_dataset()
     print(f"Loaded {len(test_data)} test cases")
+
+    # Get metric configuration
+    metric_type = os.getenv("METRIC", DEFAULT_METRIC)
+    json_extract_key = os.getenv("JSON_EXTRACT_KEY", DEFAULT_JSON_EXTRACT_KEY)
 
     # Build DSPy program
     prompt_text = load_prompt()
-    signature = build_signature(prompt_text, DEFAULT_INPUT_KEY, DEFAULT_OUTPUT_KEY)
-    program = GenericModule(signature, input_key=DEFAULT_INPUT_KEY)
+    signature = build_signature(prompt_text)
+    program = GenericModule(signature)
 
     # Convert to examples
-    examples = [
-        dspy.Example(**{DEFAULT_INPUT_KEY: item[DEFAULT_INPUT_KEY], DEFAULT_OUTPUT_KEY: item[DEFAULT_OUTPUT_KEY]}).with_inputs(
-            DEFAULT_INPUT_KEY
-        )
-        for item in test_data
-    ]
+    examples = []
+    for item in test_data:
+        input_value = item[INPUT_KEY]
+        output_value = item[OUTPUT_KEY]
+        
+        example = dspy.Example(**{INPUT_KEY: input_value, OUTPUT_KEY: output_value}).with_inputs(INPUT_KEY)
+        examples.append(example)
 
     train_size = int(len(examples) * 0.8) or len(examples)
     trainset = examples[:train_size]
@@ -199,37 +312,52 @@ def main():
     print(f"Training set: {len(trainset)} examples")
     print(f"Development set: {len(devset)} examples")
 
-    metric = make_metric(DEFAULT_OUTPUT_KEY, DEFAULT_METRIC)
+    # Display metric configuration
+    if metric_type == "json" and json_extract_key:
+        print(f"Using JSON metric, extracting field: '{json_extract_key}'")
+    elif metric_type == "json":
+        print("Using JSON metric (full JSON comparison)")
+    elif metric_type == "command":
+        print("Using command-aware metric")
+    else:
+        print("Using exact string matching metric")
+    
+    metric = make_metric(metric_type, json_extract_key)
     eval_metric = metric
 
-    print("\nStarting optimization...")
+    print("\n" + "=" * 60)
+    print("Starting optimization...")
+    print("=" * 60)
     optimized_program = None
 
-    if GEPA is not None:
+    # Try GEPA first (only if we have a reflection_lm)
+    if GEPA is not None and reflection_lm is not None:
         try:
             gepa = GEPA(metric=metric, reflection_lm=reflection_lm, auto="light")
             try:
                 optimized_program = gepa.compile(student=program, trainset=trainset, valset=devset)
             except TypeError:
                 optimized_program = gepa.compile(student=program, trainset=trainset)
-            print("Successfully used GEPA optimizer")
-        except (TypeError, AttributeError) as e:
-            print(f"GEPA API issue: {e}")
+            print("\n✓ Successfully used GEPA optimizer")
+        except (TypeError, AttributeError, AssertionError) as e:
+            print(f"\nGEPA failed: {e}")
+            print("Falling back to other optimizers...")
+    elif GEPA is not None:
+        print("\nGEPA requires a reflection model. Skipping GEPA and using other optimizers...")
 
+    # Fallback to MIPRO or BootstrapFewShot
     if optimized_program is None:
         try:
             from dspy.teleprompt import MIPRO
-
             optimizer = MIPRO(metric=metric, num_threads=1)
             optimized_program = optimizer.compile(student=program, trainset=trainset, valset=devset)
-            print("Using MIPRO optimizer")
+            print("\n✓ Using MIPRO optimizer")
         except Exception as e:
-            print(f"MIPRO failed: {e}")
+            print(f"\nMIPRO failed: {e}")
             from dspy.teleprompt import BootstrapFewShot
-
             optimizer = BootstrapFewShot(metric=metric)
             optimized_program = optimizer.compile(student=program, trainset=trainset)
-            print("Using BootstrapFewShot optimizer")
+            print("\n✓ Using BootstrapFewShot optimizer")
 
     print("\n" + "=" * 60)
     print("Testing optimized program on development set...")
@@ -239,11 +367,10 @@ def main():
     total = len(devset)
 
     for example in devset:
-        inputs = example.inputs() if hasattr(example, "inputs") else {DEFAULT_INPUT_KEY: getattr(example, DEFAULT_INPUT_KEY)}
-        result = optimized_program(**inputs)
-        predicted = getattr(result, DEFAULT_OUTPUT_KEY)
-        expected = getattr(example, DEFAULT_OUTPUT_KEY)
-        user_input = inputs.get(DEFAULT_INPUT_KEY)
+        user_input = getattr(example, INPUT_KEY)
+        result = optimized_program(input=user_input)
+        predicted = getattr(result, OUTPUT_KEY)
+        expected = getattr(example, OUTPUT_KEY)
 
         match = eval_metric(example, result) > 0
         if match:
